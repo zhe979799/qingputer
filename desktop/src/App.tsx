@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Moon, MoreHorizontal, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
+import { LogOut, Moon, MoreHorizontal, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
 
 import {
   AlertDialog,
@@ -16,13 +16,28 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 
 import { ChatPanel } from "./components/ChatPanel";
+import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { StatusBar } from "./components/StatusBar";
+import {
+  clearStoredAccountSession,
+  loadStoredAccountBaseUrl,
+  loadStoredAccountSession,
+  loginWithEmailCode,
+  persistAccountBaseUrl,
+  persistAccountSession,
+  sendEmailLoginCode,
+  type AccountSession,
+  type LoginWithEmailCodePayload,
+} from "./lib/account";
 import { RuntimeApi } from "./lib/api";
 import type {
   ApprovalRequest,
@@ -147,8 +162,31 @@ function formatTs(value: string) {
   } catch { return value; }
 }
 
+function getAccountDisplayName(account: AccountSession | null): string | null {
+  if (!account) return null;
+  return account.user?.nickName || account.user?.email || "已登录账号";
+}
+
+function getAccountHostLabel(account: AccountSession | null): string | null {
+  if (!account) return null;
+  try {
+    return new URL(account.serviceBaseUrl).host;
+  } catch {
+    return account.serviceBaseUrl;
+  }
+}
+
+function getAccountInitials(account: AccountSession | null): string {
+  const base = getAccountDisplayName(account) ?? "Q";
+  return base.trim().slice(0, 2).toUpperCase();
+}
+
 // ─── App ───────────────────────────────────────────────────────────────────────
 export default function App() {
+  const [account, setAccount] = useState<AccountSession | null>(() => loadStoredAccountSession());
+  const [accountBaseUrl, setAccountBaseUrl] = useState(() => loadStoredAccountBaseUrl());
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [connection, setConnection] = useState<RuntimeConnection | null>(null);
   const [api, setApi] = useState<RuntimeApi | null>(null);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
@@ -177,6 +215,21 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    if (!account) {
+      setConnection(null);
+      setApi(null);
+      setSessions([]);
+      setSession(null);
+      setHistory(null);
+      setSettings(null);
+      setMcpServers([]);
+      setSessionDefaults(null);
+      setBusy(false);
+      setError(null);
+      socketRef.current?.close();
+      return;
+    }
+
     let cancelled = false;
     async function bootstrap() {
       try {
@@ -202,7 +255,7 @@ export default function App() {
     }
     void bootstrap();
     return () => { cancelled = true; socketRef.current?.close(); };
-  }, []);
+  }, [account]);
 
   useEffect(() => {
     socketRef.current?.close();
@@ -479,6 +532,66 @@ export default function App() {
     } catch (r) { setError(String(r)); } finally { setBusy(false); }
   }
 
+  async function handleSendLoginCode(serviceBaseUrl: string, email: string) {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      persistAccountBaseUrl(serviceBaseUrl);
+      setAccountBaseUrl(loadStoredAccountBaseUrl());
+      await sendEmailLoginCode(serviceBaseUrl, email);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setAuthError(message);
+      throw reason;
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleLogin(payload: LoginWithEmailCodePayload) {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const nextAccount = await loginWithEmailCode(payload);
+      persistAccountSession(nextAccount);
+      setAccount(nextAccount);
+      setAccountBaseUrl(nextAccount.serviceBaseUrl);
+      setError(null);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setAuthError(message);
+      throw reason;
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function handleLogout() {
+    socketRef.current?.close();
+    clearStoredAccountSession();
+    setAccount(null);
+    setAuthError(null);
+    setDeleteConfirmSession(null);
+    setActiveView("chat");
+  }
+
+  const accountName = getAccountDisplayName(account);
+  const accountHost = getAccountHostLabel(account);
+
+  if (!account) {
+    return (
+      <LoginPage
+        busy={authBusy}
+        error={authError}
+        theme={theme}
+        initialServiceBaseUrl={accountBaseUrl}
+        onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        onSendCode={handleSendLoginCode}
+        onLogin={handleLogin}
+      />
+    );
+  }
+
   return (
     <div className="h-screen flex flex-col overflow-hidden" style={{ background: "var(--bg-base)", color: "var(--text-primary)" }}>
       <div className="flex flex-1 min-h-0">
@@ -498,18 +611,61 @@ export default function App() {
                   Q
                   <span className="absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border-2" style={{ background: connection ? "var(--accent)" : "var(--text-muted)", borderColor: "var(--bg-surface)" }} />
                 </div>
-                <span className="text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>qingputer</span>
+                <div className="min-w-0">
+                  <span className="block text-[15px] font-semibold" style={{ color: "var(--text-primary)" }}>qingputer</span>
+                  {accountName && (
+                    <span className="block max-w-[140px] truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {accountName}
+                    </span>
+                  )}
+                </div>
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 [&_svg]:size-auto"
-                onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-                style={{ pointerEvents: "auto", color: "var(--text-muted)" }}
-                title={theme === "light" ? "切换深色" : "切换浅色"}
-              >
-                {theme === "light" ? <Moon size={13} /> : <Sun size={13} />}
-              </Button>
+              <div className="flex items-center gap-1.5" style={{ pointerEvents: "auto" }}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 [&_svg]:size-auto"
+                  onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+                  style={{ color: "var(--text-muted)" }}
+                  title={theme === "light" ? "切换深色" : "切换浅色"}
+                >
+                  {theme === "light" ? <Moon size={13} /> : <Sun size={13} />}
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      className="rounded-full transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2"
+                      style={{ color: "var(--text-primary)" }}
+                      title={accountName ?? "账号"}
+                    >
+                      <Avatar className="h-7 w-7 border" style={{ borderColor: "var(--border)" }}>
+                        {account?.user?.headImg ? <AvatarImage src={account.user.headImg} alt={accountName ?? "avatar"} /> : null}
+                        <AvatarFallback className="text-[11px] font-semibold" style={{ background: "var(--bg-raised)", color: "var(--text-secondary)" }}>
+                          {getAccountInitials(account)}
+                        </AvatarFallback>
+                      </Avatar>
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    <DropdownMenuLabel>
+                      <div className="space-y-0.5">
+                        <div className="truncate text-[13px]">{accountName}</div>
+                        <div className="truncate text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
+                          {accountHost}
+                        </div>
+                      </div>
+                    </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      className="gap-2 text-[12px] text-destructive focus:text-destructive"
+                      onClick={handleLogout}
+                    >
+                      <LogOut size={12} />
+                      退出登录
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             </div>
           </div>
 
@@ -631,6 +787,14 @@ export default function App() {
           {error}
         </div>
       )}
+
+      <StatusBar
+        connected={!!connection}
+        session={session}
+        accountLabel={accountName ? `${accountName}${accountHost ? ` · ${accountHost}` : ""}` : accountHost}
+        busy={busy}
+        onCreateSession={handleCreateSession}
+      />
 
       {/* ── 删除确认弹窗 ── */}
       <AlertDialog

@@ -3,11 +3,18 @@ import type { SessionRecord } from "../types";
 interface StatusBarProps {
   connected: boolean;
   session: SessionRecord | null;
+  accountLabel?: string | null;
   busy: boolean;
   onCreateSession: () => void;
 }
 
-export function StatusBar({ connected, session, busy: _busy, onCreateSession: _onCreateSession }: StatusBarProps) {
+export function StatusBar({
+  connected,
+  session,
+  accountLabel,
+  busy: _busy,
+  onCreateSession: _onCreateSession,
+}: StatusBarProps) {
   return (
     <footer
       className="flex items-center px-4 gap-3 shrink-0 text-[11px]"
@@ -33,6 +40,15 @@ export function StatusBar({ connected, session, busy: _busy, onCreateSession: _o
           <span style={{ color: "var(--border)" }}>·</span>
           <span className="truncate font-mono" style={{ color: "var(--text-muted)" }}>
             {session.current_cwd}
+          </span>
+        </>
+      )}
+
+      {accountLabel && (
+        <>
+          <span style={{ color: "var(--border)" }}>·</span>
+          <span className="truncate" style={{ color: "var(--text-muted)" }}>
+            {accountLabel}
           </span>
         </>
       )}
